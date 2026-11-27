@@ -47,8 +47,21 @@ VENTIKATE_SEADISTUS = {
     "vaike": {"ip": "192.168.0.252", "globaalne_muutuja": "v_saali_ventikad_sees"}
 }
 
-bronnid = [] # Globaalne mälupuhver täna sisse laetud broneeringutest
-viimane_kuupaev = None
+TALLINN = ZoneInfo('Europe/Tallinn')
+ETTE_LAADIMISE_AKEN = timedelta(hours=24) # Mälusse võetakse broneeringud, mis algavad järgmise 24h jooksul
+
+# Globaalne mälupuhver broneeringutest: (väljak, algus_puhvriga, lõpp_puhvriga).
+# Ajad on Tallinna ajavööndiga datetime'id (MITTE "HH:MM" stringid), et südaööd ületavad
+# broneeringud (nt 23:00-00:00 -> lõpp puhvriga järgmisel päeval 00:10) võrdleksid õigesti.
+bronnid = []
+
+
+def praegu():
+    return datetime.now(TALLINN)
+
+
+def kell(dt):
+    return dt.strftime('%d.%m %H:%M')
 
 
 def loe_uus_therand_reservations():
@@ -67,13 +80,12 @@ def loe_uus_therand_reservations():
 
 
 def loeme_bronnid_jsonist(broneeringute_list):
-    global bronnid, viimane_kuupaev
-    tana = datetime.now(ZoneInfo('Europe/Tallinn')).date()
+    global bronnid
+    nyyd = praegu()
 
-    # Kui päev vahetub, tühjendame kohaliku mälupuhvri
-    if viimane_kuupaev != tana:
-        bronnid = []
-        viimane_kuupaev = tana
+    # NB! Päeva vahetudes puhvrit ei tühjendata: üle südaöö kestev broneering peab mällu
+    # alles jääma, et selle tuled pärast südaööd ka kustutataks. Lõppenud broneeringud
+    # eemaldab millised_panna_polema_kustu().
 
     if broneeringute_list is None:
         return bronnid
@@ -91,10 +103,10 @@ def loeme_bronnid_jsonist(broneeringute_list):
                 dt = datetime.strptime(value[:19], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=ZoneInfo('UTC'))
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=ZoneInfo('UTC'))
-            return dt.astimezone(ZoneInfo('Europe/Tallinn'))
+            return dt.astimezone(TALLINN)
         return None
 
-    # Eraldame API-st tulnud kehtivad tänased broneeringud
+    # Eraldame API-st tulnud lähiaja broneeringud (algavad järgmise 24h jooksul)
     aktiivsed_api_bronnid = []
     for andmed in broneeringute_list:
         court = andmed.get('court', {})
@@ -112,23 +124,20 @@ def loeme_bronnid_jsonist(broneeringute_list):
         if not (algus_dt and lopp_dt):
             continue
 
-        if algus_dt.date() == tana:
-            kirje = (
-                valjaku_nr,
-                (algus_dt - timedelta(minutes=VALGUSTUSE_VIITEAEG)).strftime('%H:%M'),
-                (lopp_dt + timedelta(minutes=VALGUSTUSE_VIITEAEG)).strftime('%H:%M')
-            )
-            aktiivsed_api_bronnid.append(kirje)
+        algus_puhvriga = algus_dt - timedelta(minutes=VALGUSTUSE_VIITEAEG)
+        lopp_puhvriga = lopp_dt + timedelta(minutes=VALGUSTUSE_VIITEAEG)
+
+        if algus_puhvriga <= nyyd + ETTE_LAADIMISE_AKEN and lopp_puhvriga > nyyd:
+            aktiivsed_api_bronnid.append((valjaku_nr, algus_puhvriga, lopp_puhvriga))
 
     # TUHISTAMISE KONTROLL (ainult tulevaste broneeringute puhul!)
-    praegune_aeg = datetime.now().strftime('%H:%M')
     for eemaldatav in bronnid[:]:
         valjak, algus, lopp = eemaldatav[0], eemaldatav[1], eemaldatav[2]
-        
-        # Kui broneering EI OLE veel alkanud (algus > praegune_aeg) 
+
+        # Kui broneering EI OLE veel alanud (algus > nyyd)
         # ja seda enam API vasteks pole, siis on see TÜHISTATUD.
-        if algus > praegune_aeg and eemaldatav not in aktiivsed_api_bronnid:
-            print(f"HOIATUS: Tulevikubroneering väljakule {valjak} ({algus}-{lopp}) tühistati ja eemaldati mälust.")
+        if algus > nyyd and eemaldatav not in aktiivsed_api_bronnid:
+            print(f"HOIATUS: Tulevikubroneering väljakule {valjak} ({kell(algus)}-{kell(lopp)}) tühistati ja eemaldati mälust.")
             bronnid.remove(eemaldatav)
 
     # Lisame uued tulnud broneeringud mälupuhvrisse
@@ -215,7 +224,7 @@ def lulita_valgustust(valjaku_nr):
 
 
 def kas_samale_valjakule_tuleb_vahetult_uus_bronn(bronnid_list, bronn, minutid, alg_v_lopp_nr, lopp_v_alg_nr):
-    mone_teise_lopp_v_algus = (datetime.strptime(bronn[lopp_v_alg_nr], '%H:%M') + timedelta(minutes=minutid)).strftime('%H:%M')
+    mone_teise_lopp_v_algus = bronn[lopp_v_alg_nr] + timedelta(minutes=minutid)
     for teine_bronn in bronnid_list:
         if bronn[0] == teine_bronn[0] and mone_teise_lopp_v_algus == teine_bronn[alg_v_lopp_nr]:
             print(f"Praegu peaks lülitama Väljakut {bronn[0]}, aga kuna tuleb kohe UUS bronn peale, siis ei lülita valgustust kustu/põlema.")
@@ -224,15 +233,15 @@ def kas_samale_valjakule_tuleb_vahetult_uus_bronn(bronnid_list, bronn, minutid, 
 
 
 def millised_panna_polema_kustu(bronnid_list):
-    praegune_aeg = datetime.now().strftime('%H:%M')
-    print(f"\n--- Kontrollin, kas midagi vaja lülitada. Kell on hetkel: {praegune_aeg} ---")
+    praegune_aeg = praegu()
+    print(f"\n--- Kontrollin, kas midagi vaja lülitada. Kell on hetkel: {kell(praegune_aeg)} ---")
 
     polema_kustu = [[], []]
 
-    # Prindime välja kõik tänased broneeringud, mille puhvriaeg on praeguseks möödas
+    # Prindime välja kõik broneeringud, mille puhvriaeg on praeguseks möödas
     loppenud_bronnid = [b for b in bronnid_list if b[2] <= praegune_aeg]
     for b in loppenud_bronnid:
-        print(f"Täna juba lõppenud bronn (koos puhvriga): {b}")
+        print(f"Juba lõppenud bronn (koos puhvriga): Väljak {b[0]}, {kell(b[1])}-{kell(b[2])}")
 
     for bronn in bronnid_list:
         valjak, algus, lopp = bronn[0], bronn[1], bronn[2]      
@@ -240,7 +249,7 @@ def millised_panna_polema_kustu(bronnid_list):
         
         # Logime aktiivsed või tulekul olevad broneeringud
         if lopp > praegune_aeg:
-            print(f"Tänane broneering mälus: Väljak {valjak}, Algus (puhvriga): {algus}, Lõpp (puhvriga): {lopp}") 
+            print(f"Broneering mälus: Väljak {valjak}, Algus (puhvriga): {kell(algus)}, Lõpp (puhvriga): {kell(lopp)}")
 
         # 1. SISSELÜLITAMISE KONTROLL
         if algus <= praegune_aeg < lopp and not millised_polevad.get(pohiosa):
@@ -272,6 +281,13 @@ def millised_panna_polema_kustu(bronnid_list):
     # Kustutame globaalsest mälust aegunud ja töödeldud broneeringud
     for b in tehtud_bronnid:
         if b in bronnid:
+            bronnid.remove(b)
+
+    # Koristame lõppenud broneeringud, mille väljaku tuli ei põle (nt tuli ei läinudki
+    # põlema). Varem tegi seda päevavahetusel puhvri tühjendamine. Kui tuli veel põleb
+    # (järgmine bronn tuli kohe otsa), jääb kirje alles, kuni see väljak kustutatakse.
+    for b in bronnid[:]:
+        if b[2] <= praegune_aeg and not millised_polevad.get(int(str(b[0]) + str(b[0]))):
             bronnid.remove(b)
 
 
