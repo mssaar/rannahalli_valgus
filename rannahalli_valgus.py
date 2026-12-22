@@ -41,10 +41,11 @@ UHISOSADE_POHIOSAD = {
 millised_polevad = {k: False for k in VALJAKUTE_ID_TABEL if k == "soojendus" or k > 10}
 
 s_saali_ventikad_sees = False
-v_saali_ventikad_sees = True
+v_saali_ventikad_sees = None # None = olek teadmata, esimeses tsüklis saadetakse Shellyle kindlasti õige olek
+# Saali ventikad töötavad siis, kui põleb vähemalt ühe selle saali väljaku (pohiosad) valgustus
 VENTIKATE_SEADISTUS = {
-    "suur": {"ip": "192.168.0.251", "globaalne_muutuja": "s_saali_ventikad_sees"},
-    "vaike": {"ip": "192.168.0.252", "globaalne_muutuja": "v_saali_ventikad_sees"}
+    "suur": {"ip": "192.168.0.251", "globaalne_muutuja": "s_saali_ventikad_sees", "pohiosad": (11, 22, 33, 44)},
+    "vaike": {"ip": "192.168.0.252", "globaalne_muutuja": "v_saali_ventikad_sees", "pohiosad": (55, 66)}
 }
 
 TALLINN = ZoneInfo('Europe/Tallinn')
@@ -169,13 +170,10 @@ def lulita_ventilaatoreid(saal, olek):
 
 
 def kas_lulitada_ventikad():
-    soovitud_olek_suur = any([millised_polevad.get(11), millised_polevad.get(22), 
-                              millised_polevad.get(33), millised_polevad.get(44)])
-    
-    if soovitud_olek_suur and not s_saali_ventikad_sees:
-        lulita_ventilaatoreid("suur", "on")
-    elif not soovitud_olek_suur and s_saali_ventikad_sees:
-        lulita_ventilaatoreid("suur", "off")
+    for saal, seadistus in VENTIKATE_SEADISTUS.items():
+        soovitud_olek = any(millised_polevad.get(pohiosa) for pohiosa in seadistus["pohiosad"])
+        if soovitud_olek != globals()[seadistus["globaalne_muutuja"]]:
+            lulita_ventilaatoreid(saal, "on" if soovitud_olek else "off")
 
 
 def lulita_valgustust(valjaku_nr):  
